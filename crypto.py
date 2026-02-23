@@ -2,14 +2,16 @@ from typing import Dict, Optional, Tuple
 import asyncio
 import time
 import httpx
+from pydantic import BaseModel  # Импортируем базу для создания моделей
 
-
-
-
+class CryptoData(BaseModel):
+    usd: float
+    usd_market_cap: float
+    usd_24h_change: float
 
 CRYPTO_URL = "https://api.coingecko.com/api/v3/simple/price"
 
-price_cache: Dict[str, Tuple[float, dict]] = {}     # {'name' : (time, data)}
+price_cache: Dict[str, Tuple[float, CryptoData]] = {}     # {'name' : (time, data(CryptoData))}
 CACHE_DURATION = 60  # 60 seconds cache to respect rate limits
 REQUEST_TIMEOUT = 10
 
@@ -34,16 +36,16 @@ POPULAR_COINS = [
 
 
 def get_cached_price(coin_id):
-# -- Она должна проверять, есть ли монета в твоем словаре кэша.
-#-- Если есть — проверять, прошло меньше 60 секунд или больше?
-# -- Возвращать данные, если они свежие, или None, если нужно идти в интернет.
+# -- есть ли монета в твоем словаре кэша
+#  ->  Если есть — проверять, прошло меньше 60 секунд или больше?
+#  ->  Возвращать данные, если они свежие, или None, если нужно идти в интернет.
 
     if coin_id in price_cache:
         cached_time, data = price_cache[coin_id]
         if time.time() - cached_time < CACHE_DURATION:
             return data
         else:
-            None
+            return None
 
 
 async def enforce_rate_limit():
@@ -61,17 +63,75 @@ async def enforce_rate_limit():
     last_request_time = time.time()
 
 
-async def fetch_with_retry(coin_id):
-# -- Сначала проверь кэш (вызови функцию из Этапа 3).
-# -- Если кэша нет — примени лимит частоты (Этап 4).
-# -- Сделай асинхронный запрос через httpx.
-# !--Важно: Оберни запрос в цикл for attempt in range(3),
-#       чтобы в случае ошибки (таймаут или сбой интервала) программа подождала пару секунд и
-#       попробовала снова.
-# --Если ответ успешный — сохрани его в кэш и верни результат.
-# --Если ответ 429 (Too Many Requests) — сделай длинную паузу.
+
+async def get_data_from_url(client: httpx.AsyncClient, coin_id : str, include_extended : bool = True):
+    params = {
+        "ids": coin_id,
+        "vs_currencies": "usd",
+        "include_market_cap": "true" if include_extended else "false",
+        "include_24hr_change": "true" if include_extended else "false"
+    }
+
+    await enforce_rate_limit()  # проверка еа частоту запросов (1.5 сек ожидания)
+    response = await client.get(CRYPTO_URL, params=params, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()         # Важно! Без этого HTTPStatusError не сработает
+
+    raw_data = response.json()
+
+
+    coin_info = raw_data.get(coin_id)   # извлечение словаря из словаря
+
+    return CryptoData(**coin_info) if coin_info else None
+
+
+
+
+
+async def fetch_with_retry(client, coin_id):
 
     result = get_cached_price(coin_id)
-    if result is None:
-        await enforce_rate_limit()
+    if result:
+        return result
 
+    for attempt in range(MAX_FAILED_REQUESTS):  # 3 attempts
+        try:
+            result = await get_data_from_url(client, coin_id)
+            if result is not None:
+                price_cache[coin_id] = (time.time(), result)    # КЛАДЕМ СВЕЖИЙ РЕЗУЛЬТАТ В КЭШ ПЕРЕД ВОЗВРАТОМ
+                return result
+
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                print(f'error: {e}')
+                await asyncio.sleep(2 ** attempt)
+
+        except Exception as e:
+            print(f'error: {e}')
+            await asyncio.sleep(2 ** attempt)
+
+
+
+
+async def get_crypto_price(client, coin_id):
+# --Она должна очищать входную строку (убирать пробелы, приводить к нижнему регистру).
+# --Проверять, не пустой ли coin_id.
+# --Вызывать fetch_with_retry и возвращать красивый словарь с ценой.
+
+    if coin_id is not None:
+        coin_id = coin_id.lower().strip()
+        result = await fetch_with_retry(client, coin_id)
+        return result
+
+
+
+async def main():
+
+    async with httpx.AsyncClient() as client:
+        request1 = await get_crypto_price(client, "bitcoin")
+        request2 = await get_crypto_price(client, "unn")
+
+        print(request1)
+        print(request2)
+
+if __name__ == "__main__":
+    asyncio.run(main())

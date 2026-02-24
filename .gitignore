@@ -2,3 +2,4 @@ crypto_from_git.py
 expanation
 main.py
 .venv
+.env

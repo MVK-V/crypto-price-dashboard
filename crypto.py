@@ -1,7 +1,7 @@
 # TODO: замена print на logging
 # TODO: main - что можно изменить? нужно ли обрабатывать другие ошибки внутри ?
 
-# 24.02 - внедрили всю логику в класс CryptoService
+# 24.02 -- внедрили всю логику в класс CryptoService
 
 from typing import Dict, Tuple
 import asyncio

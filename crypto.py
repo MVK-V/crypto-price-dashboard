@@ -1,23 +1,16 @@
-# TODO: замена print на logging
-# TODO: main - что можно изменить? нужно ли обрабатывать другие ошибки внутри ?
-# TODO: внедрить calculate_backoff_delay в обработку ошибок
-# 24.02 -- внедрили всю логику в класс CryptoService
-# 24.02 (2. part) -- внедрение calculate_backoff_delay для обработки ошибок (время обработки и обрабатываемые ошибки)
-
 from typing import Dict, Tuple, Set
 import asyncio
 import time
 import httpx
-from pydantic import BaseModel  # Импортируем базу для создания моделей
+from pydantic import BaseModel
 import config
 from dotenv import load_dotenv
 import os
 from calculate_backoff_delay__ import RetryConfig, calculate_backoff_delay
 
 
-load_dotenv()   # Загружаем переменные из файла .env в систему
+load_dotenv()
 DEFAULT_RETRY_STATUS_CODES: Set[int] = {429, 500, 502, 503, 504}
-
 
 
 class CryptoData(BaseModel):
@@ -25,33 +18,49 @@ class CryptoData(BaseModel):
     usd_market_cap: float
     usd_24h_change: float
 
+
 class CoinNotFoundError(Exception):
-    """Выбрасывается, когда API возвращает пустой результат для конкретного ID."""
+    """
+    create own error
+    ->  if result wasn't found
+    """
     def __init__(self, coin_id: str):
         self.coin_id = coin_id
         super().__init__(f"{coin_id} - was not found.")
 
 
 class CryptoService:
+    """
+        Service for interacting with cryptocurrency APIs.
+
+        Handles rate limiting, response caching, and provides a retry mechanism
+        for robust data fetching.
+        """
     def __init__(self):
 
         self.api_url = os.getenv("CRYPTO_URL")
-        self.cache_duration = config.CACHE_DURATION
-        self.request_timeout = config.REQUEST_TIMEOUT
-        self.min_request_interval = config.MIN_REQUEST_INTERVAL
-        self.max_retries = config.MAX_RETRIES
-        self.config = RetryConfig()
 
-        self._price_cache : Dict[str, Tuple[float, CryptoData]] = {}    # {'name' : (time, data(CryptoData))}
+        self.min_request_interval = RetryConfig.min_request_interval
+        self.cache_duration = RetryConfig.cache_duration
+        self.config_ = RetryConfig()
+
+        self.popular_coins = config.POPULAR_COINS
+
+        self.semaphore = asyncio.Semaphore(3)
+
+        self._price_cache : Dict[str, Tuple[float, CryptoData]] = {}    # {name : (time, data(CryptoData))}
         self._last_request_time = 0.0
-        self.last_exception = None  # in self.fetch_with_retry
+        self.last_exception = None
+        self.buffer = {}
 
 
     def _get_cached_price(self, coin_id):
-        '''-> есть ли монета в твоем словаре кэша?
-        ->Если есть — проверять, прошло меньше 60 секунд или больше?
-        ->Возвращать данные, если они свежие, или None, если нужно идти в интернет.
-        '''
+        """
+        checking the relevance of data
+        if the data was received more than 60 seconds ago  ->  result None
+        """
+
+        coin_id = coin_id.lower().strip()
 
         if coin_id in self._price_cache:
             cached_time, data = self._price_cache[coin_id]
@@ -61,9 +70,19 @@ class CryptoService:
             return None
 
 
+    def get_popular_coins(self):
+        """
+        receiving most popular coins
+        """
+
+        for coin in self.popular_coins:
+            print(coin['id'])
+
 
     async def enforce_rate_limit(self):
-        '''интервал между запросами - вычисление 1.5 сек '''
+        """
+        control between requests to avoid bans (must be 1.5 seconds)
+        """
 
         difference_time = time.time() - self._last_request_time
 
@@ -76,8 +95,23 @@ class CryptoService:
 
 
     async def get_data_from_url(self, client: httpx.AsyncClient, coin_id : str, include_extended : bool = True):
-        ''' попытка запроса API с возваращением статуса запроса и  конвертированием ответа в
-        класс CryptoData'''
+        """
+        Performs a direct asynchronous GET request to the crypto API.
+
+        Args:
+            client: The shared HTTPX async client instance.
+            coin_id: Unique identifier for the coin (e.g., 'bitcoin').
+            include_extended: Whether to include market cap and 24h change.
+
+        Returns:
+            CryptoData: Validated Pydantic model containing market information.
+
+        Raises:
+            CoinNotFoundError: If the API returns no data for the given coin_id.
+            httpx.HTTPStatusError: If the API returns an error status code.
+        """
+        coin_id = coin_id.lower().strip()
+
         params = {
             "ids": coin_id,
             "vs_currencies": "usd",
@@ -85,17 +119,17 @@ class CryptoService:
             "include_24hr_change": "true" if include_extended else "false"
         }
 
-        await self.enforce_rate_limit()  # проверка на частоту запросов (1.5 сек ожидания)
-        response = await client.get(self.api_url, params=params, timeout=self.request_timeout)
-        response.raise_for_status()         # Без этого HTTPStatusError не сработает
+        await self.enforce_rate_limit()
+        response = await client.get(self.api_url, params=params, timeout=self.min_request_interval)
+        response.raise_for_status()
 
         raw_data = response.json()
 
-        if not raw_data or coin_id not in raw_data:     # if this coin not exist
+        if not raw_data or coin_id not in raw_data: # if this coin not exist
             raise CoinNotFoundError(coin_id)
 
 
-        coin_info = raw_data.get(coin_id)   # извлечение словаря из словаря
+        coin_info = raw_data.get(coin_id)
 
         return CryptoData(**coin_info) if coin_info else None
 
@@ -104,73 +138,90 @@ class CryptoService:
 
 
     async def fetch_with_retry(self, client, coin_id):
+        """
+                High-level orchestration for fetching cryptocurrency data with multi-layer reliability.
 
-        config = self.config
+                This method implements the following logic flow:
+                1. Cache Check: Attempts to retrieve data from the local memory cache
+                   to avoid unnecessary network latency and API costs.
+                2. Concurrency Control: Uses an asyncio.Semaphore to limit the number
+                   of simultaneous outgoing requests.
+                3. Resilience (Retries): If the cache is empty/expired, it initiates
+                   up to 3 network attempts.
+                4. Intelligent Backoff: If a 429 (Rate Limit) or 5xx (Server Error) occurs,
+                   it calculates an exponential delay before the next attempt.
+                5. Data Integrity: On success, updates the local cache with a fresh
+                   timestamp before returning.
+
+                Args:
+                    client (httpx.AsyncClient): The shared asynchronous HTTP client.
+                    coin_id (str): The unique identifier of the coin to fetch.
+
+                Returns:
+                    CryptoData: A validated object containing current market metrics.
+
+                Raises:
+                    CoinNotFoundError: If the coin does not exist in the provider's database.
+                    httpx.HTTPStatusError: If all retry attempts fail due to persistent API errors.
+                    Exception: For any other unhandled runtime issues.
+                """
+
+        coin_id = coin_id.lower().strip()
+
+        retry_config = self.config_
         result = self._get_cached_price(coin_id)
         if result:
             return result
 
-        for attempt in range(config.max_retries):  # 3 attempts
+        async with self.semaphore:
 
-            try:
-                result = await self.get_data_from_url(client, coin_id)
-                if result is not None:
-                    self._price_cache[coin_id] = (time.time(), result)    # КЛАДЕМ СВЕЖИЙ РЕЗУЛЬТАТ В КЭШ ПЕРЕД ВОЗВРАТОМ
-                    return result
+            for attempt in range(retry_config.max_retries):  # 3 attempts
 
-            except httpx.HTTPStatusError as e:
+                try:
+                    result = await self.get_data_from_url(client, coin_id)
+                    if result is not None:
+                        self._price_cache[coin_id] = (time.time(), result)
+                        return result
+                    else:
+                        raise CoinNotFoundError(coin_id)
 
-                if config.should_retry_status(e.response.status_code): # if error in {429, 500 usw}
-                    self.last_exception = e
-                    print(f"error: {e}")
-                    delay = calculate_backoff_delay(attempt, config)
-                    await asyncio.sleep(delay)
+                except httpx.HTTPStatusError as e:
 
-                else:
-                    raise  # Ошибка фатальная (например, 401 или 404)
+                    if retry_config.should_retry_status(e.response.status_code):
+                        self.last_exception = e
+                        print(f"error: {e}")
+                        delay = calculate_backoff_delay(attempt, retry_config)
+                        await asyncio.sleep(delay)
 
-            except httpx.RequestError as e:
-                if config.should_retry_exception(e):  # if error ConnectError usw
-                    self.last_exception = e
-                    print(f"error: {e}")
-                    delay = calculate_backoff_delay(attempt, config)
-                    await asyncio.sleep(delay)
+                    else:
+                        raise
+
+                except httpx.RequestError as e:
+                    if retry_config.should_retry_exception(e):
+                        self.last_exception = e
+                        print(f"error: {e}")
+                        delay = calculate_backoff_delay(attempt, retry_config)
+                        await asyncio.sleep(delay)
 
 
-        if self.last_exception: # if all attempts were used
-            raise self.last_exception
+            if self.last_exception: # if all attempts were used
+                raise self.last_exception
 
-        raise ValueError(f'not awaited error')  # special conditions deseat instead of None
+            raise ValueError(f'not awaited error')  # special conditions deseat instead of None
 
 
 
     async def get_crypto_price(self, client, coin_id):
-    # получение результата
-        if coin_id is not None:
-            coin_id = coin_id.lower().strip()
-            result = await self.fetch_with_retry(client, coin_id)
-            return result
+        """
+        receiving of crypto price
+        """
+        coin_id = coin_id.lower().strip()
+
+        result = await self.fetch_with_retry(client, coin_id)
+        return result
 
 
 
-async def main():
 
-    user1 = CryptoService()
-
-    async with httpx.AsyncClient() as client:
-
-        data_list = ['bitcoin', 'unn', 'dogecoin']
-
-        for coin in data_list:
-
-            try:
-                result = await user1.get_crypto_price(client, coin)
-                print(f"{coin}: {result}")
-
-            except CoinNotFoundError as e:
-                print(f"CoinNotFoundError: {e}")
-
-if __name__ == "__main__":
-    asyncio.run(main())
 
 

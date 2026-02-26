@@ -1,12 +1,6 @@
 
 
 
-REQUEST_TIMEOUT = 10
-MIN_REQUEST_INTERVAL = 1.5
-CACHE_DURATION = 30
-
-MAX_RETRIES = 3
-
 # NOT USED IN CODE
 POPULAR_COINS = [
     {"id": "bitcoin", "name": "Bitcoin", "symbol": "BTC"},

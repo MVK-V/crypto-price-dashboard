@@ -24,8 +24,6 @@ The system's reliability is built on three technical pillars:
 2.  **Resilience Layer**: Implemented **Exponential Backoff** logic. In the event of `429 (Too Many Requests)` or `5xx (Server Error)`, the system intelligently pauses and retries with increasing delays.
 3.  **Non-blocking I/O**: Full leverage of `FastAPI` and `httpx` ensures the server remains responsive to new requests even while managing multiple pending upstream API calls.
 
-
-
 ##  Technical Specifications
 * **Language**: `Python 3.12+`
 * **Framework**: `FastAPI` (ASGI)
@@ -36,27 +34,30 @@ The system's reliability is built on three technical pillars:
 ---
 
 ##  Installation for Users
-For running the service as a production-ready tool.
+For running the service as a production-ready tool using Docker Compose.
 
 1.  **Clone the repository**:
     ```bash
-    git clone [https://github.com/yourusername/cryptopulse-engine.git](https://github.com/yourusername/cryptopulse-engine.git)
-    cd cryptopulse-engine
+    git clone https://github.com/MVK-V/crypto-price-dashboard.git
+    cd crypto-price-dashboard
     ```
-2.  **Run via Docker**:
+2.  **Run via Docker Compose**:
     ```bash
-    docker build -t cryptopulse .
-    docker run -p 8000:8000 cryptopulse
+    # Build and start the container in detached mode
+    docker-compose up --build -d
     ```
-3.  **Access API**: Navigate to `http://127.0.0.1:8000/docs` for the interactive Swagger UI.
+3.  **Access API**: 
+    * **Interactive Swagger UI**: Navigate to [http://localhost:8000/docs](http://localhost:8000/docs)
+    * **Alternative Redoc**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
 
 ##  Installation for Developers
 For local development, debugging, and testing in **PyCharm**.
 
 1.  **Create a Virtual Environment**:
     ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
+    cd crypto-price-dashboard
+    python -m venv .venv
+    source .venv/bin/activate  # On Windows: .venv\Scripts\activate
     ```
 2.  **Install Dependencies**:
     ```bash
@@ -64,7 +65,7 @@ For local development, debugging, and testing in **PyCharm**.
     ```
 3.  **Environment Setup**: 
     Create a `.env` file in the root directory for local configurations.
-4.  **Run in Development Mode**:
+4.  **Run in Development Mode (Hot-Reload)**:
     ```bash
     uvicorn main:app --reload
     ```

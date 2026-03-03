@@ -10,6 +10,10 @@ from calculate_backoff_delay__ import RetryConfig, calculate_backoff_delay
 
 
 load_dotenv()
+CRYPTO_URL = os.getenv(
+    "CRYPTO_URL",
+    "https://api.coingecko.com/api/v3/simple/price"
+)
 DEFAULT_RETRY_STATUS_CODES: Set[int] = {429, 500, 502, 503, 504}
 
 
@@ -38,7 +42,7 @@ class CryptoService:
         """
     def __init__(self):
 
-        self.api_url = os.getenv("CRYPTO_URL")
+        self.api_url = CRYPTO_URL
 
         self.min_request_interval = RetryConfig.min_request_interval
         self.cache_duration = RetryConfig.cache_duration
@@ -219,5 +223,6 @@ class CryptoService:
 
         result = await self.fetch_with_retry(client, coin_id)
         return result
+
 
 
